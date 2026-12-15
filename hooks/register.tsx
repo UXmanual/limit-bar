@@ -136,10 +136,11 @@ function pieces(groups: { icon: string; tint: string; rows: Limit[] }[], now: nu
       out.push({ text: WINDOWS[lang][r.kind] ?? r.kind, kind: 'label' })
       if (detail === 'bar' || detail === 'barshort') {
         // 채워진 칸은 사용량 색, 빈 칸은 같은 모양을 아주 흐린 배경 색으로 따로 그려서 확실히 구분한다.
+        // 게이지 칸은 █ 대신 ▮ 를 쓴다: █ 는 줄 높이를 꽉 채워서 글자보다 3px 아래로 쏠려 보였고, ▮ 는 글자 높이라 세로 가운데가 맞는다(칸 사이 틈은 글자 모양 때문에 남는다).
         const filled = Math.max(0, Math.min(barWidth, Math.round((r.percentUsed / 100) * barWidth)))
         out.push({ text: ' ', kind: 'dim' })
-        if (filled > 0) out.push({ text: '█'.repeat(filled), kind: 'value', percent: r.percentUsed })
-        if (filled < barWidth) out.push({ text: '█'.repeat(barWidth - filled), kind: 'track' })
+        if (filled > 0) out.push({ text: '▮'.repeat(filled), kind: 'value', percent: r.percentUsed })
+        if (filled < barWidth) out.push({ text: '▮'.repeat(barWidth - filled), kind: 'track' })
       }
       out.push({ text: ` ${Math.round(r.percentUsed)}%`, kind: 'value', percent: r.percentUsed })
       if (detail === 'bar' || detail === 'text') {
