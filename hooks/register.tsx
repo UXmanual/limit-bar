@@ -117,26 +117,32 @@ function cells(text: string): number {
 }
 
 type Piece = { text: string; kind: 'icon' | 'label' | 'value' | 'dim' | 'sep' | 'track'; percent?: number; tint?: string }
-type Detail = 'bar' | 'text' | 'compact'
+type Detail = 'bar' | 'barshort' | 'text' | 'compact'
 
-function pieces(groups: { icon: string; tint: string; rows: Limit[] }[], now: number, detail: Detail, lang: Lang): Piece[] {
+function pieces(groups: { icon: string; tint: string; rows: Limit[] }[], now: number, detail: Detail, lang: Lang, barWidth: number = BAR_WIDTH): Piece[] {
   const out: Piece[] = []
   groups.forEach((g, gi) => {
     if (gi > 0) out.push({ text: SEPARATOR, kind: 'sep' })
     // 한 쪽만 보일 때(예: Codex 가 없는 PC)는 이름을 붙이지 않아 예전 모양 그대로 나온다.
-    if (g.icon) out.push({ text: g.icon + ' ', kind: 'icon', tint: g.tint })
+    // 이름과 5시간 사이도 가운데 점으로 띄워서 답답해 보이지 않게 한다.
+    // (점은 이름 색이 아니라 다른 구분점처럼 옅게 그린다.)
+    if (g.icon) {
+      out.push({ text: g.icon, kind: 'icon', tint: g.tint })
+      out.push({ text: ' · ', kind: 'sep' })
+    }
     g.rows.forEach((r, i) => {
-      if (i > 0) out.push({ text: detail === 'compact' ? '  ' : ' ┆ ', kind: 'sep' })
+      // 5시간/7일 사이 구분은 박스 문자(┆)가 줄 높이를 꽉 채워 튀어서, 가운데 점(·)으로 바꿨다.
+      if (i > 0) out.push({ text: detail === 'compact' ? '  ' : ' · ', kind: 'sep' })
       out.push({ text: WINDOWS[lang][r.kind] ?? r.kind, kind: 'label' })
-      if (detail === 'bar') {
+      if (detail === 'bar' || detail === 'barshort') {
         // 채워진 칸은 사용량 색, 빈 칸은 같은 모양을 아주 흐린 배경 색으로 따로 그려서 확실히 구분한다.
-        const filled = Math.max(0, Math.min(BAR_WIDTH, Math.round((r.percentUsed / 100) * BAR_WIDTH)))
+        const filled = Math.max(0, Math.min(barWidth, Math.round((r.percentUsed / 100) * barWidth)))
         out.push({ text: ' ', kind: 'dim' })
         if (filled > 0) out.push({ text: '█'.repeat(filled), kind: 'value', percent: r.percentUsed })
-        if (filled < BAR_WIDTH) out.push({ text: '█'.repeat(BAR_WIDTH - filled), kind: 'track' })
+        if (filled < barWidth) out.push({ text: '█'.repeat(barWidth - filled), kind: 'track' })
       }
       out.push({ text: ` ${Math.round(r.percentUsed)}%`, kind: 'value', percent: r.percentUsed })
-      if (detail !== 'compact') {
+      if (detail === 'bar' || detail === 'text') {
         const left = remaining(r.resetsAt, now, lang)
         if (left) out.push({ text: ` · ${left}`, kind: 'dim' })
       }
@@ -249,7 +255,18 @@ export const register: Register = (on, options) => {
     // 오른쪽 끝에 언어 토글 버튼 자리를 남긴다.
     const room = Math.max(10, (e.props.bodyColumns ?? 80) - LEFT_PADDING - TOGGLE_WIDTH)
     const width = (ps: Piece[]) => ps.reduce((n, p) => n + cells(p.text), 0)
+    // 게이지+남은 시간 → 게이지만(남은 시간 생략) → 글자만 → 압축 순서로 줄인다. Claude 와 Codex 가 둘 다 있으면 첫 모양은 약 140칸이 필요해서
+    // 보통 창에선 안 들어가므로, 게이지를 유지하는 두 번째 모양을 따로 둔다.
     let shown = pieces(groups, now, 'bar', lang)
+    // 게이지만 그리는 모양은 칸 수에 맞춰 게이지 길이를 8 → 6 → 5 → 4 → 3칸으로 줄여서라도 게이지를 유지한다
+    // (창 폭이 84칸쯤으로 좁게 알려지는 경우에도 Claude/Codex 두 줄이 게이지와 함께 들어가게).
+    if (width(shown) > room) {
+      for (const bw of [8, 6, 5, 4, 3]) {
+        const tryShown = pieces(groups, now, 'barshort', lang, bw)
+        shown = tryShown
+        if (width(tryShown) <= room) break
+      }
+    }
     if (width(shown) > room) shown = pieces(groups, now, 'text', lang)
     if (width(shown) > room) shown = pieces(groups, now, 'compact', lang)
 
