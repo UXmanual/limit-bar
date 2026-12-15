@@ -1,7 +1,7 @@
 {
   "name": "limit-bar",
-  "version": "0.1.0",
-  "description": "Shows only the 5-hour and 7-day usage limits (percent used and time until reset) in one row above the prompt, with a color that shifts from green to red as usage grows.",
+  "version": "0.2.0",
+  "description": "Shows only the 5-hour and 7-day usage limits (percent used and time until reset) in one row above the prompt, with a color that shifts from green to red as usage grows. When the Codex CLI is installed and signed in, its 5-hour and 7-day limits are shown next to Claude's.",
   "author": { "name": "UXmanual" },
   "license": "MIT",
   "types": "./types/index.d.ts",

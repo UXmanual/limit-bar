@@ -3,11 +3,19 @@ import type { Register } from 'claude-code'
 
 import type { Limit } from '../types'
 
-// 프롬프트 위 한 줄에 5시간 / 7일 한도만 보여준다(사용 %와 초기화까지 남은 시간).
+// 프롬프트 위 한 줄에 Claude(✻)와 Codex(◈)의 5시간 / 7일 한도를 보여준다(사용 %와 초기화까지 남은 시간).
+// Codex 값은 ~/.codex/sessions 의 가장 최근 세션 기록에 남은 rate_limits 숫자만 읽는다(대화 내용·로그인 정보는 열지 않는다).
 // 다른 값(모델, 컨텍스트, 서브에이전트 등)은 일부러 그리지 않는다.
-// 항상 한 줄이다. 넓으면 게이지까지, 좁아지면 게이지를 빼고 글자만, 더 좁으면 끝을 …으로 줄인다.
+// 항상 한 줄이다. 넓으면 게이지까지, 좁아지면 게이지를 빼고, 더 좁으면 남은 시간도 빼고, 그래도 넘치면 끝을 …으로 줄인다.
 
 const limits = atom({ plugin: 'limit-bar', key: 'limits' } as const, [] as Limit[])
+// Codex 구독 한도(세션 기록에서 읽음). 없으면 빈 배열이고 그 부분은 그리지 않는다.
+const codexLimits = atom({ plugin: 'limit-bar', key: 'codex' } as const, [] as Limit[])
+const CLAUDE_ICON = 'Claude'
+const CODEX_ICON = 'Codex'
+// 이름 색: Claude 는 브랜드 주황, Codex 는 로고 그라데이션(#3941ff→#7a9dff→#b1a7ff)의 중간 파랑(게이지 색과 헷갈리지 않게 이름에만 쓴다).
+const CLAUDE_TINT = '#d97757'
+const CODEX_TINT = '#7a9dff'
 // 남은 시간이 줄어드는 것을 그리려고 주기적으로 다시 그리게 하는 값
 const tick = atom({ plugin: 'limit-bar', key: 'tick' } as const, 0)
 // 오른쪽 토글 버튼으로 고른 언어. null이면 설정(language)이나 기기 언어를 따른다. 세션이 바뀌어도 기억한다.
@@ -108,25 +116,86 @@ function cells(text: string): number {
   return n
 }
 
-type Piece = { text: string; kind: 'label' | 'value' | 'dim' | 'sep' | 'track'; percent?: number }
+type Piece = { text: string; kind: 'icon' | 'label' | 'value' | 'dim' | 'sep' | 'track'; percent?: number; tint?: string }
+type Detail = 'bar' | 'text' | 'compact'
 
-function pieces(rows: Limit[], now: number, withBar: boolean, lang: Lang): Piece[] {
+function pieces(groups: { icon: string; tint: string; rows: Limit[] }[], now: number, detail: Detail, lang: Lang): Piece[] {
   const out: Piece[] = []
-  rows.forEach((r, i) => {
-    if (i > 0) out.push({ text: SEPARATOR, kind: 'sep' })
-    out.push({ text: WINDOWS[lang][r.kind] ?? r.kind, kind: 'label' })
-    if (withBar) {
-      // 채워진 칸은 사용량 색, 빈 칸은 같은 모양을 아주 흐린 배경 색으로 따로 그려서 확실히 구분한다.
-      const filled = Math.max(0, Math.min(BAR_WIDTH, Math.round((r.percentUsed / 100) * BAR_WIDTH)))
-      out.push({ text: ' ', kind: 'dim' })
-      if (filled > 0) out.push({ text: '█'.repeat(filled), kind: 'value', percent: r.percentUsed })
-      if (filled < BAR_WIDTH) out.push({ text: '█'.repeat(BAR_WIDTH - filled), kind: 'track' })
-    }
-    out.push({ text: ` ${Math.round(r.percentUsed)}%`, kind: 'value', percent: r.percentUsed })
-    const left = remaining(r.resetsAt, now, lang)
-    if (left) out.push({ text: ` · ${left}`, kind: 'dim' })
+  groups.forEach((g, gi) => {
+    if (gi > 0) out.push({ text: SEPARATOR, kind: 'sep' })
+    // 한 쪽만 보일 때(예: Codex 가 없는 PC)는 이름을 붙이지 않아 예전 모양 그대로 나온다.
+    if (g.icon) out.push({ text: g.icon + ' ', kind: 'icon', tint: g.tint })
+    g.rows.forEach((r, i) => {
+      if (i > 0) out.push({ text: detail === 'compact' ? '  ' : ' ┆ ', kind: 'sep' })
+      out.push({ text: WINDOWS[lang][r.kind] ?? r.kind, kind: 'label' })
+      if (detail === 'bar') {
+        // 채워진 칸은 사용량 색, 빈 칸은 같은 모양을 아주 흐린 배경 색으로 따로 그려서 확실히 구분한다.
+        const filled = Math.max(0, Math.min(BAR_WIDTH, Math.round((r.percentUsed / 100) * BAR_WIDTH)))
+        out.push({ text: ' ', kind: 'dim' })
+        if (filled > 0) out.push({ text: '█'.repeat(filled), kind: 'value', percent: r.percentUsed })
+        if (filled < BAR_WIDTH) out.push({ text: '█'.repeat(BAR_WIDTH - filled), kind: 'track' })
+      }
+      out.push({ text: ` ${Math.round(r.percentUsed)}%`, kind: 'value', percent: r.percentUsed })
+      if (detail !== 'compact') {
+        const left = remaining(r.resetsAt, now, lang)
+        if (left) out.push({ text: ` · ${left}`, kind: 'dim' })
+      }
+    })
   })
   return out
+}
+
+// Codex 가 남긴 세션 기록(rollout-*.jsonl)의 마지막 rate_limits 에서 5시간(300분)/7일(10080분) 사용률을 읽는다.
+// 기록은 Codex 를 실행할 때만 갱신되므로, 초기화 시각이 이미 지났으면 그 창은 0% 로 본다.
+const RATE_RE =
+  /"primary":\{"used_percent":([\d.]+),"window_minutes":(\d+),"resets_at":(\d+)\},"secondary":\{"used_percent":([\d.]+),"window_minutes":(\d+),"resets_at":(\d+)\}/g
+
+async function newestDesc($: any, dir: string): Promise<string[]> {
+  const entries = await $.fs.list(dir)
+  return entries.map((e: { name: string }) => e.name).sort().reverse()
+}
+
+async function readCodex($: any, now: number): Promise<Limit[]> {
+  try {
+    const home = (await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME'))
+    if (!home) return []
+    const root = `${home}/.codex/sessions`
+    const files: string[] = []
+    for (const y of await newestDesc($, root)) {
+      for (const m of await newestDesc($, `${root}/${y}`)) {
+        for (const d of await newestDesc($, `${root}/${y}/${m}`)) {
+          for (const f of await newestDesc($, `${root}/${y}/${m}/${d}`)) {
+            if (f.endsWith('.jsonl')) files.push(`${root}/${y}/${m}/${d}/${f}`)
+            if (files.length >= 4) break
+          }
+          if (files.length >= 4) break
+        }
+        if (files.length >= 4) break
+      }
+      if (files.length >= 4) break
+    }
+    for (const file of files) {
+      const { size } = await $.fs.stat(file)
+      const offset = Math.max(0, size - 200000)
+      const text: string = await $.fs.read(file, { offset, length: size - offset })
+      let last: RegExpExecArray | null = null
+      for (const m of text.matchAll(RATE_RE)) last = m as unknown as RegExpExecArray
+      if (!last) continue
+      const make = (kind: string, used: string, resetSec: string): Limit => {
+        const reset = Number(resetSec) * 1000
+        const expired = reset <= now
+        return {
+          kind,
+          percentUsed: expired ? 0 : Number(used),
+          resetsAt: expired ? undefined : new Date(reset).toISOString(),
+        }
+      }
+      return [make('five_hour', last[1] ?? '0', last[3] ?? '0'), make('seven_day', last[4] ?? '0', last[6] ?? '0')]
+    }
+  } catch {
+    // 못 읽으면 Codex 부분은 그리지 않는다.
+  }
+  return []
 }
 
 export const register: Register = (on, options) => {
@@ -139,9 +208,15 @@ export const register: Register = (on, options) => {
     // 첫 응답 전에도 이미 읽힌 값이 있으면 바로 채운다.
     const usage = await $.session.usage()
     await update($, limits, () => pick(usage.rateLimits))
-    // 1분마다 다시 그려서 남은 시간을 갱신한다.
+    const refreshCodex = async () => {
+      const rows = await readCodex($, await $.clock.now())
+      await update($, codexLimits, () => rows)
+    }
+    void refreshCodex()
+    // 1분마다 다시 그려서 남은 시간을 갱신하고 Codex 한도도 다시 읽는다.
     $.clock.every(60000, () => {
       void update($, tick, n => n + 1)
+      void refreshCodex()
     })
     return next(e)
   })
@@ -156,9 +231,14 @@ export const register: Register = (on, options) => {
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const rows = await read($, limits)
+    const codexRows = await read($, codexLimits)
     void (await read($, tick))
-    // 구독이 아니거나 아직 읽힌 값이 없으면 줄 자체를 그리지 않는다.
-    if (rows.length === 0 || e.props.hasSurvey) return next(e)
+    // 둘 다 읽힌 값이 없으면 줄 자체를 그리지 않는다.
+    if ((rows.length === 0 && codexRows.length === 0) || e.props.hasSurvey) return next(e)
+    const groups: { icon: string; tint: string; rows: Limit[] }[] = []
+    if (rows.length > 0) groups.push({ icon: CLAUDE_ICON, tint: CLAUDE_TINT, rows })
+    if (codexRows.length > 0) groups.push({ icon: CODEX_ICON, tint: CODEX_TINT, rows: codexRows })
+    if (groups.length === 1 && groups[0]) groups[0].icon = ''
 
     const now = await $.clock.now()
     const { Box, Text, Button } = $.ui.resolve(e)
@@ -168,9 +248,10 @@ export const register: Register = (on, options) => {
     // 줄이 들어갈 칸 수에 맞춰, 게이지가 있는 모양이 들어가면 그걸, 아니면 글자만 보여준다.
     // 오른쪽 끝에 언어 토글 버튼 자리를 남긴다.
     const room = Math.max(10, (e.props.bodyColumns ?? 80) - LEFT_PADDING - TOGGLE_WIDTH)
-    const full = pieces(rows, now, true, lang)
-    const fits = full.reduce((n, p) => n + cells(p.text), 0) <= room
-    const shown = fits ? full : pieces(rows, now, false, lang)
+    const width = (ps: Piece[]) => ps.reduce((n, p) => n + cells(p.text), 0)
+    let shown = pieces(groups, now, 'bar', lang)
+    if (width(shown) > room) shown = pieces(groups, now, 'text', lang)
+    if (width(shown) > room) shown = pieces(groups, now, 'compact', lang)
 
     // 테두리 없이 왼쪽 여백만 준다. 한 줄 고정이라 더 좁아지면 끝이 …으로 줄어든다.
     const toggle = () => {
@@ -189,6 +270,7 @@ export const register: Register = (on, options) => {
               if (p.kind === 'sep') return <Text key={key} color="subtle" dimColor>{p.text}</Text>
               // 게이지의 빈 칸: 배경처럼 보이도록 가장 옅은 회색에 한 번 더 흐리게
               if (p.kind === 'track') return <Text key={key} color="subtle" dimColor>{p.text}</Text>
+              if (p.kind === 'icon') return <Text key={key} bold color={p.tint}>{p.text}</Text>
               if (p.kind === 'label') return <Text key={key} bold>{p.text}</Text>
               if (p.kind === 'value') return <Text key={key} color={color(p.percent ?? 0)}>{p.text}</Text>
               return <Text key={key} dimColor>{p.text}</Text>
