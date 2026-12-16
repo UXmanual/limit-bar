@@ -16,7 +16,7 @@ A tiny mod for Claude Code that shows **only your 5-hour and 7-day usage limits*
 
 - **Gauge color follows usage.** The filled cells shift smoothly from green to yellow, orange and red as usage grows, so you can read it at a glance.
 - **The empty part of the gauge is a faint background**, clearly separate from the filled part.
-- **Fits narrow windows.** When Claude and Codex are both shown and the row is tight, the gauge shortens (8 down to 3 cells) before it is dropped, and the time left is left out first. A faint middle dot separates the name and the two windows.
+- **Fits narrow windows.** When Claude and Codex are both shown and the row is tight, the gauge shortens (8 down to 3 cells in the terminal; the desktop app draws a slim rounded bar instead) before it is dropped, and the time left is left out first. A faint middle dot separates the name and the two windows.
 - **Always one line.** On a wide window you get the gauge; on a narrow one the gauge drops out and the text stays; on a very narrow one the end is cut with `…`.
 - **Time left refreshes every minute**, and the numbers update as the engine reports new usage.
 - **English or Korean.** A small `EN` / `KO` button at the right end of the row switches the language with one click, and your choice is remembered across sessions. By default the language follows your device (Korean on a Korean device, English otherwise); you can also pin it in the plugin settings.

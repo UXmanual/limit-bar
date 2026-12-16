@@ -42,6 +42,11 @@ const WINDOWS: Record<Lang, Record<string, string>> = {
 }
 const ORDER = ['five_hour', 'seven_day']
 const BAR_WIDTH = 8
+// 터미널은 ▮ 문자로, 앱(데스크톱 등)은 얇은 막대 그림(SVG)으로 게이지를 그린다. 숫자는 게이지가 차지하는 칸 수.
+const APP_BAR_WIDTHS = [6, 5, 4]
+const TERMINAL_BAR_WIDTHS = [8, 6, 5, 4, 3]
+const GAUGE_CELL_PX = 7
+const GAUGE_HEIGHT_PX = 6
 const SEPARATOR = '  │  '
 const LEFT_PADDING = 1
 
@@ -82,6 +87,21 @@ function color(percent: number): string {
   return '#ef4444'
 }
 
+// 둥근 얇은 막대: 옅은 회색 바탕 위에 사용량만큼 색을 채운다.
+function gaugeSvg(percent: number, width: number): string {
+  const h = GAUGE_HEIGHT_PX
+  const p = Math.max(0, Math.min(100, percent))
+  // 1% 처럼 아주 작은 값도 점 하나(높이만큼)는 보이게 한다.
+  const filled = p > 0 ? Math.max(h, Math.round((p / 100) * width)) : 0
+  const rect = (w: number, fill: string) => `<rect width="${w}" height="${h}" rx="${h / 2}" fill="${fill}"/>`
+  return (
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${h}">` +
+    rect(width, 'rgba(128,128,128,0.35)') +
+    (filled > 0 ? rect(filled, color(p)) : '') +
+    '</svg>'
+  )
+}
+
 // ko: 5일 6시간 남음 / 4시간 13분 남음 / 7분 남음    en: 5d 6h left / 4h 13m left / 7m left
 function remaining(resetsAt: string | undefined, now: number, lang: Lang): string {
   if (!resetsAt) return ''
@@ -116,10 +136,10 @@ function cells(text: string): number {
   return n
 }
 
-type Piece = { text: string; kind: 'icon' | 'label' | 'value' | 'dim' | 'sep' | 'track'; percent?: number; tint?: string }
+type Piece = { text: string; kind: 'icon' | 'label' | 'value' | 'dim' | 'sep' | 'track' | 'gauge'; percent?: number; tint?: string }
 type Detail = 'bar' | 'barshort' | 'text' | 'compact'
 
-function pieces(groups: { icon: string; tint: string; rows: Limit[] }[], now: number, detail: Detail, lang: Lang, barWidth: number = BAR_WIDTH): Piece[] {
+function pieces(groups: { icon: string; tint: string; rows: Limit[] }[], now: number, detail: Detail, lang: Lang, barWidth: number = BAR_WIDTH, graphic = false): Piece[] {
   const out: Piece[] = []
   groups.forEach((g, gi) => {
     if (gi > 0) out.push({ text: SEPARATOR, kind: 'sep' })
@@ -139,8 +159,13 @@ function pieces(groups: { icon: string; tint: string; rows: Limit[] }[], now: nu
         // 게이지 칸은 █ 대신 ▮ 를 쓴다: █ 는 줄 높이를 꽉 채워서 글자보다 3px 아래로 쏠려 보였고, ▮ 는 글자 높이라 세로 가운데가 맞는다(칸 사이 틈은 글자 모양 때문에 남는다).
         const filled = Math.max(0, Math.min(barWidth, Math.round((r.percentUsed / 100) * barWidth)))
         out.push({ text: ' ', kind: 'dim' })
-        if (filled > 0) out.push({ text: '▮'.repeat(filled), kind: 'value', percent: r.percentUsed })
-        if (filled < barWidth) out.push({ text: '▮'.repeat(barWidth - filled), kind: 'track' })
+        if (graphic) {
+          // 그림 게이지 자리: 공백은 폭 계산용이다.
+          out.push({ text: ' '.repeat(barWidth), kind: 'gauge', percent: r.percentUsed })
+        } else {
+          if (filled > 0) out.push({ text: '▮'.repeat(filled), kind: 'value', percent: r.percentUsed })
+          if (filled < barWidth) out.push({ text: '▮'.repeat(barWidth - filled), kind: 'track' })
+        }
       }
       out.push({ text: ` ${Math.round(r.percentUsed)}%`, kind: 'value', percent: r.percentUsed })
       if (detail === 'bar' || detail === 'text') {
@@ -248,22 +273,27 @@ export const register: Register = (on, options) => {
     if (groups.length === 1 && groups[0]) groups[0].icon = ''
 
     const now = await $.clock.now()
-    const { Box, Text, Button } = $.ui.resolve(e)
+    const ui = $.ui.resolve(e)
+    const { Box, Text, Button } = ui
+    // 그림(SVG)은 터미널에는 없다.
+    const Svg = e.surface !== 'terminal' && 'Svg' in ui ? ui.Svg : undefined
     const chosen = await read($, langChoice)
     const lang: Lang = chosen ?? defaultLang
 
     // 줄이 들어갈 칸 수에 맞춰, 게이지가 있는 모양이 들어가면 그걸, 아니면 글자만 보여준다.
     // 오른쪽 끝에 언어 토글 버튼 자리를 남긴다.
     const room = Math.max(10, (e.props.bodyColumns ?? 80) - LEFT_PADDING - TOGGLE_WIDTH)
+    const graphic = Svg !== undefined
+    const barWidths = graphic ? APP_BAR_WIDTHS : TERMINAL_BAR_WIDTHS
     const width = (ps: Piece[]) => ps.reduce((n, p) => n + cells(p.text), 0)
     // 게이지+남은 시간 → 게이지만(남은 시간 생략) → 글자만 → 압축 순서로 줄인다. Claude 와 Codex 가 둘 다 있으면 첫 모양은 약 140칸이 필요해서
     // 보통 창에선 안 들어가므로, 게이지를 유지하는 두 번째 모양을 따로 둔다.
-    let shown = pieces(groups, now, 'bar', lang)
-    // 게이지만 그리는 모양은 칸 수에 맞춰 게이지 길이를 8 → 6 → 5 → 4 → 3칸으로 줄여서라도 게이지를 유지한다
+    let shown = pieces(groups, now, 'bar', lang, barWidths[0], graphic)
+    // 게이지만 그리는 모양은 칸 수에 맞춰 게이지 길이를 8 → 6 → 5 → 4 → 3칸(앱의 그림 게이지는 6 → 5 → 4칸)으로 줄여서라도 게이지를 유지한다
     // (창 폭이 84칸쯤으로 좁게 알려지는 경우에도 Claude/Codex 두 줄이 게이지와 함께 들어가게).
     if (width(shown) > room) {
-      for (const bw of [8, 6, 5, 4, 3]) {
-        const tryShown = pieces(groups, now, 'barshort', lang, bw)
+      for (const bw of barWidths) {
+        const tryShown = pieces(groups, now, 'barshort', lang, bw, graphic)
         shown = tryShown
         if (width(tryShown) <= room) break
       }
@@ -278,22 +308,61 @@ export const register: Register = (on, options) => {
       void $.store.set(STORE_KEY, other)
     }
 
-    return (
-      <Box paddingLeft={LEFT_PADDING} flexGrow={1}>
-        <Box flexGrow={1} flexShrink={1}>
+    const span = (p: Piece, key: string) => {
+      // 5시간 / 7일 사이 구분선은 튀지 않게 테마의 가장 옅은 회색(subtle)에 한 번 더 흐리게 한다.
+      if (p.kind === 'sep') return <Text key={key} color="subtle" dimColor>{p.text}</Text>
+      // 게이지의 빈 칸: 배경처럼 보이도록 가장 옅은 회색에 한 번 더 흐리게
+      if (p.kind === 'track') return <Text key={key} color="subtle" dimColor>{p.text}</Text>
+      if (p.kind === 'icon') return <Text key={key} bold color={p.tint}>{p.text}</Text>
+      if (p.kind === 'label') return <Text key={key} bold>{p.text}</Text>
+      if (p.kind === 'value') return <Text key={key} color={color(p.percent ?? 0)}>{p.text}</Text>
+      return <Text key={key} dimColor>{p.text}</Text>
+    }
+
+    // 그림 게이지가 끼면 글자를 게이지 앞뒤로 나눠 한 줄에 나란히 놓는다. 나뉜 글자의 양 끝 공백은 칸 간격(columnGap)이 대신한다.
+    const row = () => {
+      if (!Svg || !shown.some(p => p.kind === 'gauge')) {
+        return (
           <Text wrap="truncate-end" maxLines={1}>
-            {shown.map((p, i) => {
-              const key = String(i)
-              // 5시간 / 7일 사이 구분선은 튀지 않게 테마의 가장 옅은 회색(subtle)에 한 번 더 흐리게 한다.
-              if (p.kind === 'sep') return <Text key={key} color="subtle" dimColor>{p.text}</Text>
-              // 게이지의 빈 칸: 배경처럼 보이도록 가장 옅은 회색에 한 번 더 흐리게
-              if (p.kind === 'track') return <Text key={key} color="subtle" dimColor>{p.text}</Text>
-              if (p.kind === 'icon') return <Text key={key} bold color={p.tint}>{p.text}</Text>
-              if (p.kind === 'label') return <Text key={key} bold>{p.text}</Text>
-              if (p.kind === 'value') return <Text key={key} color={color(p.percent ?? 0)}>{p.text}</Text>
-              return <Text key={key} dimColor>{p.text}</Text>
-            })}
+            {shown.map((p, i) => span(p, String(i)))}
           </Text>
+        )
+      }
+      const parts: (Piece[] | Piece)[] = [[]]
+      for (const p of shown) {
+        if (p.kind === 'gauge') parts.push(p, [])
+        else (parts[parts.length - 1] as Piece[]).push(p)
+      }
+      return (
+        <Box flexDirection="row" alignItems="center" columnGap={1}>
+          {parts.map((part, i) => {
+            if (!Array.isArray(part)) {
+              const px = part.text.length * GAUGE_CELL_PX
+              const percent = part.percent ?? 0
+              return (
+                <Svg key={`g${i}`} source={gaugeSvg(percent, px)} alt={`${Math.round(percent)}%`} width={px} height={GAUGE_HEIGHT_PX} />
+              )
+            }
+            const trimmed = part.map((p, j) => {
+              let text = p.text
+              if (j === 0) text = text.trimStart()
+              if (j === part.length - 1) text = text.trimEnd()
+              return { ...p, text }
+            }).filter(p => p.text !== '')
+            return (
+              <Text key={`t${i}`} wrap="truncate-end" maxLines={1}>
+                {trimmed.map((p, j) => span(p, String(j)))}
+              </Text>
+            )
+          })}
+        </Box>
+      )
+    }
+
+    return (
+      <Box paddingLeft={LEFT_PADDING} flexGrow={1} alignItems="center">
+        <Box flexGrow={1} flexShrink={1}>
+          {row()}
         </Box>
         {/* 토글 버튼 하나: 지금 언어(KO / EN)를 보여 주고, 누르면 다른 쪽으로 바뀌며 기억한다. */}
         <Button key="lang-toggle" plain dimColor onPress={toggle}>{lang === 'ko' ? 'KO' : 'EN'}</Button>
